@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback } from 'react';
-import { useStore } from './store/useStore';
+import { useStore, useHydrated } from './store/useStore';
 import { CategoryTabs } from './components/CategoryTabs';
 import { MainToolbar } from './components/MainToolbar';
 import { ProductList } from './components/ProductList';
@@ -9,14 +9,30 @@ import { UndoToast, type UndoInfo } from './components/UndoToast';
 import { normalizeString } from './utils/normalize';
 import { useBackButton } from './utils/useBackButton';
 import { ManageView } from './pages/ManageView';
+import { StatsView } from './pages/StatsView';
+import type { LineaPedido, PedidoGuardado } from './db/db';
 import { sortByOrden } from './lib/order';
 
 function App() {
+  // Nothing may touch the store before the saved data is loaded, or the
+  // starter catalog would be shown (and could be saved) over the real one.
+  const hydrated = useHydrated();
+  if (!hydrated) {
+    return (
+      <div className="h-[100dvh] flex items-center justify-center text-sm text-gray-400" aria-busy="true">
+        Cargando…
+      </div>
+    );
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   const { categorias, productos, subgrupos } = useStore();
   const sortedCats = useMemo(() => sortByOrden(categorias), [categorias]);
 
   // Estado local de la vista principal
-  const [currentView, setCurrentView] = useState<'home' | 'manage'>('home');
+  const [currentView, setCurrentView] = useState<'home' | 'manage' | 'stats'>('home');
   const [selectedCategoriaId, setActiveCategoriaId] = useState<string>(sortedCats[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [showOnlyOrders, setShowOnlyOrders] = useState(false);
@@ -32,6 +48,7 @@ function App() {
   const closeManage = useCallback(() => setCurrentView('home'), []);
   const closeExtract = useCallback(() => setIsExtractModalOpen(false), []);
   useBackButton(currentView === 'manage', closeManage, 'gestion');
+  useBackButton(currentView === 'stats', closeManage, 'analisis');
   useBackButton(isExtractModalOpen, closeExtract, 'extraer');
   const clearUndo = useCallback(() => setUndo(null), []);
 
@@ -56,8 +73,33 @@ function App() {
     [subgrupos, activeCategoriaId]
   );
 
+  // «Repetir pedido»: put a saved order's quantities back in the list.
+  const repeatOrder = (pedido: PedidoGuardado, lineas: LineaPedido[]) => {
+    const current = new Map(useStore.getState().productos.map((p) => [p.id, p.cantidad]));
+    const apply = lineas.filter((l) => current.has(l.productoId)).map((l) => [l.productoId, l.cantidad] as [string, number | string]);
+    if (apply.length === 0) {
+      window.alert('Los productos de este pedido ya no existen en la lista.');
+      return;
+    }
+    const before = apply.map(([id]) => [id, current.get(id)!] as [string, number | string]);
+    useStore.getState().restoreCantidades(apply);
+    const firstCat = pedido.categoriaIds.find((id) => sortedCats.some((c) => c.id === id));
+    if (firstCat) setActiveCategoriaId(firstCat);
+    setSearchQuery('');
+    setCurrentView('home');
+    const missing = lineas.length - apply.length;
+    setUndo({
+      message: `Pedido cargado: ${apply.length} productos${missing ? ` (${missing} ya no existen)` : ''}`,
+      onUndo: () => useStore.getState().restoreCantidades(before),
+    });
+  };
+
   if (currentView === 'manage') {
     return <ManageView onBack={closeManage} />;
+  }
+
+  if (currentView === 'stats') {
+    return <StatsView onBack={closeManage} onRepeat={repeatOrder} />;
   }
 
   if (!activeCategoria) {
@@ -115,6 +157,7 @@ function App() {
         activeCategoriaId={activeCategoriaId}
         onExtract={() => setIsExtractModalOpen(true)}
         onManage={() => setCurrentView('manage')}
+        onStats={() => setCurrentView('stats')}
         onUndoable={setUndo}
       />
 

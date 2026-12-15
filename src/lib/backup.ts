@@ -1,4 +1,11 @@
 import type { AppState } from '../types';
+import type { LineaPedido, PedidoGuardado } from '../db/db';
+
+/** Saved orders, as stored in the database. */
+export interface Historial {
+  pedidos: PedidoGuardado[];
+  lineas: LineaPedido[];
+}
 
 export const BACKUP_APP = 'sistema-pedidos';
 
@@ -7,6 +14,8 @@ export interface BackupFile {
   version: number;
   exportedAt: string;
   data: AppState;
+  /** Saved orders (from the version with «Análisis» on). */
+  historial?: Historial;
 }
 
 export function pickState(state: AppState): AppState {
@@ -14,8 +23,16 @@ export function pickState(state: AppState): AppState {
   return { categorias, subgrupos, productos, proveedores, ajustes };
 }
 
-export function makeBackup(state: AppState, version: number): BackupFile {
-  return { app: BACKUP_APP, version, exportedAt: new Date().toISOString(), data: pickState(state) };
+export function makeBackup(state: AppState, version: number, historial?: Historial): BackupFile {
+  return { app: BACKUP_APP, version, exportedAt: new Date().toISOString(), data: pickState(state), ...(historial ? { historial } : {}) };
+}
+
+function isHistorial(x: unknown): x is Historial {
+  if (!x || typeof x !== 'object') return false;
+  const h = x as Record<string, unknown>;
+  const ok = (arr: unknown, keys: string[]) =>
+    Array.isArray(arr) && arr.every((r) => r && typeof r === 'object' && keys.every((k) => typeof (r as Record<string, unknown>)[k] === 'string'));
+  return ok(h.pedidos, ['id', 'dia', 'fecha']) && ok(h.lineas, ['id', 'pedidoId', 'dia', 'productoId']);
 }
 
 function isAppState(x: unknown): x is AppState {
@@ -39,6 +56,11 @@ function isAppState(x: unknown): x is AppState {
  * - a bare state object
  */
 export function parseBackup(text: string): AppState {
+  return parseBackupFile(text).data;
+}
+
+/** Like parseBackup, plus the order history when the copy has one. */
+export function parseBackupFile(text: string): { data: AppState; historial?: Historial } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text.trim());
@@ -50,7 +72,10 @@ export function parseBackup(text: string): AppState {
   if (!isAppState(candidate)) {
     throw new Error('No parece una copia de seguridad del Sistema de Pedidos.');
   }
-  return pickState(candidate);
+  if (obj?.historial !== undefined && !isHistorial(obj.historial)) {
+    throw new Error('El historial de pedidos de la copia está dañado.');
+  }
+  return { data: pickState(candidate), historial: obj?.historial as Historial | undefined };
 }
 
 export function backupFileName(date = new Date()): string {

@@ -2,7 +2,8 @@ import React, { useRef, useState } from 'react';
 import { useStore, STORE_VERSION } from '../store/useStore';
 import { FileText, Info, Plus, Trash2, Store, HardDrive, Download, Share2, Upload, ClipboardPaste } from 'lucide-react';
 import { renderTemplate, pluralize } from '../lib/templates';
-import { backupFileName, makeBackup, parseBackup } from '../lib/backup';
+import { backupFileName, makeBackup, parseBackupFile } from '../lib/backup';
+import { readHistorial, replaceHistorial } from '../db/orders';
 import type { Plantilla, Proveedor } from '../types';
 
 const FIELDS: { key: keyof Plantilla; label: string; hint: string }[] = [
@@ -200,10 +201,11 @@ function BackupSection() {
   const [pasted, setPasted] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const backupText = () => JSON.stringify(makeBackup(useStore.getState(), STORE_VERSION), null, 2);
+  // Catalog + the saved orders of «Análisis».
+  const backupText = async () => JSON.stringify(makeBackup(useStore.getState(), STORE_VERSION, await readHistorial()), null, 2);
 
-  const download = () => {
-    const blob = new Blob([backupText()], { type: 'application/json' });
+  const download = async () => {
+    const blob = new Blob([await backupText()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -218,25 +220,29 @@ function BackupSection() {
   };
 
   const share = async () => {
-    const file = new File([backupText()], backupFileName(), { type: 'application/json' });
+    const text = await backupText();
+    const file = new File([text], backupFileName(), { type: 'application/json' });
     try {
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({ files: [file], title: 'Copia Sistema de Pedidos' });
       } else {
-        await navigator.share({ text: backupText(), title: 'Copia Sistema de Pedidos' });
+        await navigator.share({ text, title: 'Copia Sistema de Pedidos' });
       }
     } catch {
       /* cancelled */
     }
   };
 
-  const restore = (text: string) => {
+  const restore = async (text: string) => {
     try {
-      const data = parseBackup(text);
+      const { data, historial } = parseBackupFile(text);
       const n = data.productos.length;
-      if (!window.confirm(`¿Reemplazar los datos actuales por la copia (${data.categorias.length} categorías, ${n} productos)?`)) return;
+      const hist = historial ? ` y ${historial.pedidos.length} pedidos del historial` : '';
+      if (!window.confirm(`¿Reemplazar los datos actuales por la copia (${data.categorias.length} categorías, ${n} productos${hist})?`)) return;
       useStore.getState().importData(data);
-      setMsg({ ok: true, text: `Copia restaurada: ${n} productos.` });
+      // Older copies have no history: keep the one on this phone then.
+      if (historial) await replaceHistorial(historial);
+      setMsg({ ok: true, text: `Copia restaurada: ${n} productos${hist}.` });
       setPasteOpen(false);
       setPasted('');
     } catch (err) {
@@ -247,7 +253,7 @@ function BackupSection() {
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (file) restore(await file.text());
+    if (file) await restore(await file.text());
   };
 
   return (
@@ -258,7 +264,7 @@ function BackupSection() {
       </div>
       <div className="p-4 space-y-3">
         <p className="text-xs text-gray-500">
-          Los datos solo están en este móvil. Guarda una copia antes de cambiar de móvil o borrar los datos del navegador.
+          Los datos (productos e historial de pedidos) solo están en este móvil. Guarda una copia antes de cambiar de móvil o borrar los datos del navegador.
         </p>
         <div className="grid grid-cols-2 gap-2">
           <button type="button" onClick={download} className="flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold">
