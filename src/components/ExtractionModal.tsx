@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Copy, Check, Share2 } from 'lucide-react';
+import { X, Copy, Check, Share2, Save, RotateCcw } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useStore } from '../store/useStore';
 import { generateOrderText } from '../lib/orderGenerator';
+import { buildOrder, findRecentDuplicate, saveOrder } from '../db/orders';
 
 interface ExtractionModalProps {
   isOpen: boolean;
@@ -24,6 +25,11 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
   
   // Estado de copiado
   const [copied, setCopied] = useState(false);
+
+  // «Guardar pedido»: what was saved, and whether its quantities were reset.
+  const [saved, setSaved] = useState<{ n: number; snapshot: [string, number | string][]; cleared: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Determinar qué proveedores están involucrados en las categorías seleccionadas
   const availableProviders = useMemo(() => {
@@ -52,6 +58,8 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
     if (isOpen) {
       setSelectedCats(new Set([initialCategoriaId]));
       setCopied(false);
+      setSaved(null);
+      setSaveError('');
     }
   }, [isOpen, initialCategoriaId]);
 
@@ -77,6 +85,37 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
 
   const selectAll = () => {
     setSelectedCats(new Set(store.categorias.map(c => c.id)));
+  };
+
+  // A different selection is a different order: allow saving it.
+  useEffect(() => {
+    setSaved(null);
+  }, [selectedCats, activeProvider]);
+
+  const isEmpty = !text || text === 'No hay productos con cantidad';
+
+  const handleSave = async () => {
+    if (saving || isEmpty) return;
+    setSaveError('');
+    const state = useStore.getState();
+    const { pedido, lineas } = buildOrder(state, Array.from(selectedCats), activeProvider, text);
+    if (lineas.length === 0) return;
+    setSaving(true);
+    try {
+      const dup = await findRecentDuplicate(pedido.firma);
+      if (dup) {
+        const hora = new Date(dup.fecha).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+        if (!window.confirm(`Ya guardaste este mismo pedido a las ${hora}. ¿Guardarlo otra vez?`)) return;
+      }
+      await saveOrder(pedido, lineas);
+      navigator.vibrate?.(20);
+      setSaved({ n: lineas.length, snapshot: lineas.map((l) => [l.productoId, l.cantidad]), cleared: false });
+    } catch (err) {
+      console.error(err);
+      setSaveError('No se pudo guardar el pedido.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
@@ -196,8 +235,54 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
           </div>
         </div>
 
+        {/* Guardar en el historial */}
+        <div className="px-3 pt-3 bg-white border-t border-gray-100">
+          {saved ? (
+            <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2" role="status">
+              <Check className="w-5 h-5 text-emerald-600 shrink-0" />
+              <span className="flex-1 text-sm text-gray-800">
+                Guardado en el historial · {saved.n} {saved.n === 1 ? 'producto' : 'productos'}
+              </span>
+              {saved.cleared ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    store.restoreCantidades(saved.snapshot);
+                    setSaved({ ...saved, cleared: false });
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-gray-700 bg-white border border-gray-200"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Deshacer
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    store.clearCantidades(saved.snapshot.map(([id]) => id));
+                    setSaved({ ...saved, cleared: true });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-800 bg-white border border-emerald-300"
+                >
+                  Poner a 0 lo pedido
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isEmpty || saving}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 active:bg-emerald-100 disabled:opacity-40"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Guardando…' : 'Guardar pedido en el historial'}
+            </button>
+          )}
+          {saveError && <p className="mt-1 text-xs text-red-600">{saveError}</p>}
+        </div>
+
         {/* Pie */}
-        <div className="p-3 border-t border-gray-100 bg-white flex gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)' }}>
+        <div className="p-3 bg-white flex gap-2" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)' }}>
           <button
             type="button"
             onClick={onClose}
@@ -209,7 +294,7 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
             <button
               type="button"
               onClick={handleShare}
-              disabled={!text || text === 'No hay productos con cantidad'}
+              disabled={isEmpty}
               className="flex-1 px-3 py-3 rounded-xl font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 flex items-center justify-center disabled:opacity-40"
             >
               <Share2 className="w-5 h-5 mr-1.5" />
@@ -219,7 +304,7 @@ export function ExtractionModal({ isOpen, onClose, initialCategoriaId }: Extract
           <button
             type="button"
             onClick={handleCopy}
-            disabled={!text || text === 'No hay productos con cantidad'}
+            disabled={isEmpty}
             className={clsx(
               "flex-1 px-3 py-3 rounded-xl font-bold text-white flex items-center justify-center transition-all",
               copied ? "bg-green-500" : "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-blue-300 disabled:cursor-not-allowed"

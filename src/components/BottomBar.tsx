@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Settings, ClipboardList, Trash2, MoreVertical, Check, Plus, Minus, ArrowLeft } from 'lucide-react';
+import { Settings, ClipboardList, Trash2, MoreVertical, Check, Plus, Minus, ArrowLeft, BarChart3 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useStore } from '../store/useStore';
 import type { UndoInfo } from './UndoToast';
@@ -7,12 +7,13 @@ import type { UndoInfo } from './UndoToast';
 interface BottomBarProps {
   onExtract: () => void;
   onManage: () => void;
+  onStats: () => void;
   activeCategoriaId: string;
   /** Offer «Deshacer» after clearing quantities. */
   onUndoable?: (info: UndoInfo) => void;
 }
 
-export function BottomBar({ onExtract, onManage, activeCategoriaId, onUndoable }: BottomBarProps) {
+export function BottomBar({ onExtract, onManage, onStats, activeCategoriaId, onUndoable }: BottomBarProps) {
   const { 
     clearProductosByCategoria, 
     setUnidadAllInCategoria, 
@@ -145,7 +146,7 @@ export function BottomBar({ onExtract, onManage, activeCategoriaId, onUndoable }
           type="button"
           onClick={handleClear}
           className={clsx(
-            "flex flex-col items-center justify-center w-16 h-full transition-colors",
+            "flex flex-col items-center justify-center w-14 h-full transition-colors",
             confirmClear ? "text-red-600" : "text-gray-500 hover:text-gray-900"
           )}
         >
@@ -157,7 +158,7 @@ export function BottomBar({ onExtract, onManage, activeCategoriaId, onUndoable }
 
         <button
           onClick={onExtract}
-          className="flex-1 max-w-[200px] h-11 bg-blue-600 active:bg-blue-700 text-white rounded-full flex items-center justify-center font-bold shadow-md hover:shadow-lg transition-all touch-manipulation"
+          className="flex-1 max-w-[180px] mx-1 h-11 bg-blue-600 active:bg-blue-700 text-white rounded-full flex items-center justify-center font-bold shadow-md hover:shadow-lg transition-all touch-manipulation"
         >
           <ClipboardList className="w-5 h-5 mr-2" />
           Extraer
@@ -166,7 +167,7 @@ export function BottomBar({ onExtract, onManage, activeCategoriaId, onUndoable }
         <button
           onClick={() => setShowMenu(!showMenu)}
           className={clsx(
-            "flex flex-col items-center justify-center w-16 h-full transition-colors",
+            "flex flex-col items-center justify-center w-14 h-full transition-colors",
             showMenu ? "text-blue-600" : "text-gray-500 hover:text-gray-900"
           )}
         >
@@ -175,8 +176,18 @@ export function BottomBar({ onExtract, onManage, activeCategoriaId, onUndoable }
         </button>
 
         <button
+          type="button"
+          onClick={onStats}
+          className="flex flex-col items-center justify-center w-14 h-full text-gray-500 hover:text-gray-900 transition-colors"
+        >
+          <BarChart3 className="w-6 h-6 mb-1" />
+          <span className="text-[10px] font-medium leading-none">Análisis</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onManage}
-          className="flex flex-col items-center justify-center w-16 h-full text-gray-500 hover:text-gray-900 transition-colors"
+          className="flex flex-col items-center justify-center w-14 h-full text-gray-500 hover:text-gray-900 transition-colors"
         >
           <Settings className="w-6 h-6 mb-1" />
           <span className="text-[10px] font-medium leading-none">Gestionar</span>

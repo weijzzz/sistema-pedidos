@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import { idbStorage } from '../db/idbStorage';
 import { AppState, Producto, Categoria, Subgrupo, Proveedor, Ajustes } from '../types';
 import { initialData } from '../data/seedData';
 import { applyOrder, nextOrden, normalizeOrden } from '../lib/order';
@@ -22,6 +24,8 @@ interface StoreActions {
   toggleProductoUnidad: (id: string, unidadPorDefecto: string) => void;
   setProductoUnidad: (id: string, unidad: string) => void;
   clearProductosByCategoria: (categoriaId?: string) => void;
+  /** Put the given products to 0 (after saving an order). */
+  clearCantidades: (ids: string[]) => void;
 
   // Operaciones masivas de unidad por categoría
   setUnidadAllInCategoria: (categoriaId: string, unidadPorDefecto: string) => void;
@@ -135,6 +139,12 @@ export const useStore = create<AppStore>()(
             return p;
           }),
         })),
+
+      clearCantidades: (ids) =>
+        set((state) => {
+          const set_ = new Set(ids);
+          return { productos: state.productos.map((p) => (set_.has(p.id) ? { ...p, cantidad: 0 } : p)) };
+        }),
 
       setUnidadAllInCategoria: (categoriaId, unidadPorDefecto) =>
         set((state) => ({
@@ -272,6 +282,8 @@ export const useStore = create<AppStore>()(
     }),
     {
       name: 'pedidos-storage',
+      // IndexedDB (with a localStorage copy); see db/idbStorage.ts
+      storage: createJSONStorage(() => idbStorage),
       version: STORE_VERSION,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       migrate: (persistedState: any, version: number) => {
@@ -294,3 +306,14 @@ export const useStore = create<AppStore>()(
     }
   )
 );
+
+/** True once the saved catalog has been loaded from the database. */
+export function useHydrated(): boolean {
+  const [hydrated, setHydrated] = useState(() => useStore.persist.hasHydrated());
+  useEffect(() => {
+    const unsub = useStore.persist.onFinishHydration(() => setHydrated(true));
+    setHydrated(useStore.persist.hasHydrated());
+    return unsub;
+  }, []);
+  return hydrated;
+}
