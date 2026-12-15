@@ -1,18 +1,18 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { ArrowDownAZ, ListOrdered, Plus, Search, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowDownAZ, CheckSquare, ListOrdered, MoveRight, Plus, Search, Trash2, Undo2, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useStore } from '../store/useStore';
-import { SortableList } from '../components/SortableList';
+import { ProductBoard, type BoardGroup } from '../components/ProductBoard';
 import { UndoToast, type UndoInfo } from '../components/UndoToast';
 import { compareNombre, pickedFirst, sortByOrden } from '../lib/order';
 import { normalizeString } from '../utils/normalize';
 import { useBackButton } from '../utils/useBackButton';
+import { NO_SUB, buildFlat, layoutFromFlat, moveBlockToGroup, type LayoutEntry } from '../lib/layout';
 import type { Producto, Subgrupo } from '../types';
 
-const NO_SUB = '__none__';
 
 export function ManageProducts() {
-  const { productos, categorias, subgrupos, reorderProductos } = useStore();
+  const { productos, categorias, subgrupos, reorderProductos, applyProductLayout } = useStore();
   const sortedCats = useMemo(() => sortByOrden(categorias), [categorias]);
   const [catId, setCatId] = useState(sortedCats[0]?.id || '');
   const [query, setQuery] = useState('');
@@ -21,6 +21,17 @@ export function ManageProducts() {
   const [batchKey, setBatchKey] = useState<string | null>(null);
   const [undo, setUndo] = useState<UndoInfo | null>(null);
   const clearUndo = useCallback(() => setUndo(null), []);
+  // Multi-select: pick several products, then drag one of them (they all go)
+  // or use «Mover a…».
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [moveSheet, setMoveSheet] = useState(false);
+  const exitSelect = useCallback(() => {
+    setSelecting(false);
+    setSelected(new Set());
+    setMoveSheet(false);
+  }, []);
+  useBackButton(selecting, exitSelect, 'seleccion');
 
   const activeCatId = sortedCats.some((c) => c.id === catId) ? catId : sortedCats[0]?.id || '';
   const catSubgrupos = useMemo(
@@ -32,7 +43,7 @@ export function ManageProducts() {
   // Same structure as the home list: loose products first, then subgroups.
   const groups = useMemo(() => {
     const loose = sortByOrden(catProductos.filter((p) => !p.subgrupoId));
-    const list: { key: string; title: string; items: Producto[] }[] = [];
+    const list: BoardGroup[] = [];
     if (loose.length > 0 || catSubgrupos.length === 0) list.push({ key: NO_SUB, title: 'Sin subgrupo', items: loose });
     for (const s of catSubgrupos) {
       list.push({ key: s.id, title: s.nombre, items: sortByOrden(catProductos.filter((p) => p.subgrupoId === s.id)) });
@@ -45,6 +56,31 @@ export function ManageProducts() {
     if (!q) return null;
     return catProductos.filter((p) => normalizeString(p.nombre).includes(q)).sort((a, b) => compareNombre(a.nombre, b.nombre));
   }, [catProductos, query]);
+
+  const flat = useMemo(() => buildFlat(groups.map((g) => ({ key: g.key, itemIds: g.items.map((p) => p.id) }))), [groups]);
+
+  // Apply a new arrangement of this category and offer «Deshacer».
+  const applyFlat = (next: string[], message: string) => {
+    const before: LayoutEntry[] = catProductos.map((p) => ({ id: p.id, subgrupoId: p.subgrupoId, orden: p.orden }));
+    applyProductLayout(layoutFromFlat(next));
+    setUndo({ message, onUndo: () => applyProductLayout(before) });
+  };
+
+  const toggleSelect = (id: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const moveSelectedTo = (key: string, where: 'start' | 'end') => {
+    const moving = flat.filter((id) => selected.has(id));
+    if (moving.length === 0) return;
+    const g = groups.find((x) => x.key === key);
+    applyFlat(moveBlockToGroup(flat, moving, key, where), `${moving.length} movido(s) ${where === 'start' ? 'al principio' : 'al final'} de ${g?.title ?? ''}`);
+    setMoveSheet(false);
+  };
 
   const sortGroupAZ = (items: Producto[]) => {
     reorderProductos([...items].sort((a, b) => compareNombre(a.nombre, b.nombre)).map((p) => p.id));
@@ -79,6 +115,7 @@ export function ManageProducts() {
                 setCatId(c.id);
                 setEditingId(null);
                 setAdding(false);
+                setSelected(new Set());
               }}
               className={clsx(
                 'shrink-0 px-3.5 py-1.5 rounded-full text-sm font-semibold border transition-colors',
@@ -140,66 +177,172 @@ export function ManageProducts() {
           </section>
         ) : (
           <>
-            <p className="text-xs text-gray-500 text-center">
-              Arrastra con <span className="font-bold">≡</span>, usa las flechas o <span className="font-bold">En lote</span> para
-              ordenar varios tocándolos. El orden es el mismo de la lista y del pedido.
-            </p>
-            {groups.map((g) => (
-              <section key={g.key} aria-label={g.title}>
-                <div className="flex items-center gap-2 mb-2 px-1">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600">{g.title}</h3>
-                  <span className="text-xs text-gray-400">{g.items.length}</span>
-                  {g.items.length > 1 && (
-                    <div className="ml-auto flex shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingId(null);
-                          setBatchKey(g.key);
-                        }}
-                        aria-label={`Ordenar en lote ${g.title}`}
-                        className="flex items-center gap-1 text-xs font-semibold text-blue-600 px-2 py-1.5 rounded-md active:bg-blue-50"
-                      >
-                        <ListOrdered className="w-4 h-4" />
-                        En lote
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => sortGroupAZ(g.items)}
-                        aria-label={`Ordenar A→Z ${g.title}`}
-                        className="flex items-center gap-1 text-xs font-semibold text-blue-600 px-2 py-1.5 rounded-md active:bg-blue-50"
-                      >
-                        <ArrowDownAZ className="w-4 h-4" />
-                        A→Z
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {g.items.length === 0 ? (
-                  <p className="text-xs text-gray-400 bg-white border border-dashed border-gray-300 rounded-xl px-3 py-3 text-center">
-                    Vacío
-                  </p>
-                ) : (
-                  <SortableList
-                    items={g.items}
-                    label={(p) => p.nombre}
-                    onReorder={reorderProductos}
-                    showMoveButtons={editingId === null}
-                    renderItem={(p) => (
-                      <ProductItem
-                        producto={p}
-                        subgrupos={catSubgrupos}
-                        editing={editingId === p.id}
-                        onToggle={() => setEditingId(editingId === p.id ? null : p.id)}
-                      />
-                    )}
-                  />
-                )}
-              </section>
-            ))}
+            {selecting ? (
+              <p className="text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 text-center">
+                Toca para elegir. Luego arrastra el <span className="font-bold">≡</span> de cualquiera de los elegidos y se
+                mueven todos juntos, también a otro subgrupo.
+              </p>
+            ) : (
+              <div className="flex items-center gap-2">
+                <p className="flex-1 text-xs text-gray-500">
+                  Arrastra con <span className="font-bold">≡</span> o usa las flechas. Mantén pulsado un producto para elegir varios.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingId(null);
+                    setSelecting(true);
+                  }}
+                  className="shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-white text-blue-700 text-xs font-semibold active:bg-blue-50"
+                >
+                  <CheckSquare className="w-4 h-4" />
+                  Seleccionar varios
+                </button>
+              </div>
+            )}
+            <ProductBoard
+              groups={groups}
+              selecting={selecting}
+              selected={selected}
+              onToggleSelect={toggleSelect}
+              onStartSelect={(id) => {
+                setEditingId(null);
+                setSelecting(true);
+                setSelected(new Set([id]));
+              }}
+              onToggleGroup={(g) =>
+                setSelected((cur) => {
+                  const next = new Set(cur);
+                  const all = g.items.every((p) => next.has(p.id));
+                  g.items.forEach((p) => (all ? next.delete(p.id) : next.add(p.id)));
+                  return next;
+                })
+              }
+              onDrop={(next, count) => applyFlat(next, count > 1 ? `${count} productos movidos` : 'Producto movido')}
+              onMoveInGroup={reorderProductos}
+              hideArrows={editingId !== null}
+              renderItem={(p) => (
+                <ProductItem
+                  producto={p}
+                  subgrupos={catSubgrupos}
+                  editing={editingId === p.id}
+                  onToggle={() => setEditingId(editingId === p.id ? null : p.id)}
+                />
+              )}
+              renderHeaderActions={(g) =>
+                g.items.length > 1 && (
+                  <div className="ml-auto flex shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(null);
+                        setBatchKey(g.key);
+                      }}
+                      aria-label={`Ordenar en lote ${g.title}`}
+                      className="flex items-center gap-1 text-xs font-semibold text-blue-600 px-2 py-1.5 rounded-md active:bg-blue-50"
+                    >
+                      <ListOrdered className="w-4 h-4" />
+                      En lote
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sortGroupAZ(g.items)}
+                      aria-label={`Ordenar A→Z ${g.title}`}
+                      className="flex items-center gap-1 text-xs font-semibold text-blue-600 px-2 py-1.5 rounded-md active:bg-blue-50"
+                    >
+                      <ArrowDownAZ className="w-4 h-4" />
+                      A→Z
+                    </button>
+                  </div>
+                )
+              }
+            />
+            {/* room for the selection bar */}
+            {selecting && <div style={{ height: 'calc(5rem + env(safe-area-inset-bottom, 0px))' }} aria-hidden="true" />}
           </>
         )}
       </div>
+      {selecting && !searchResults && (
+        <div
+          className="fixed bottom-0 inset-x-0 max-w-md mx-auto z-30 bg-white border-t border-gray-200 px-3 pt-2.5 shadow-[0_-2px_8px_rgba(0,0,0,0.08)]"
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.6rem)' }}
+        >
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-sm font-semibold text-gray-800" aria-live="polite">
+              {selected.size === 0 ? 'Nada elegido' : `${selected.size} elegido(s)`}
+            </span>
+            {selected.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelected(new Set())}
+                className="px-3 py-2.5 rounded-xl text-sm font-semibold text-gray-600 bg-gray-100 active:bg-gray-200"
+              >
+                Limpiar
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={selected.size === 0}
+              onClick={() => setMoveSheet(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-bold text-white bg-blue-600 active:bg-blue-700 disabled:opacity-40"
+            >
+              <MoveRight className="w-4 h-4" />
+              Mover a…
+            </button>
+            <button
+              type="button"
+              onClick={exitSelect}
+              className="px-3.5 py-2.5 rounded-xl text-sm font-semibold text-blue-700 bg-blue-50 active:bg-blue-100"
+            >
+              Listo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {moveSheet && (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40" onClick={(e) => e.target === e.currentTarget && setMoveSheet(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mover a"
+            className="w-full max-w-md bg-white rounded-t-2xl shadow-2xl max-h-[80dvh] overflow-y-auto"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.75rem)' }}
+          >
+            <div className="flex items-center px-4 py-3 border-b border-gray-100">
+              <p className="font-bold text-gray-800">Mover {selected.size} producto(s) a…</p>
+              <button type="button" aria-label="Cerrar" onClick={() => setMoveSheet(false)} className="ml-auto p-2 text-gray-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ul className="p-3 space-y-2">
+              {groups.map((g) => (
+                <li key={g.key} className="flex items-center gap-2 rounded-xl border border-gray-200 px-3 py-2">
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-semibold text-gray-800 truncate">{g.title}</span>
+                    <span className="block text-xs text-gray-400">{g.items.length} productos</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => moveSelectedTo(g.key, 'start')}
+                    className="px-2.5 py-2 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50 active:bg-blue-100"
+                  >
+                    Al principio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveSelectedTo(g.key, 'end')}
+                    className="px-2.5 py-2 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50 active:bg-blue-100"
+                  >
+                    Al final
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       <UndoToast info={undo} onClose={clearUndo} />
     </div>
   );

@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { AppState, Producto, Categoria, Subgrupo, Proveedor, Ajustes } from '../types';
 import { initialData } from '../data/seedData';
 import { applyOrder, nextOrden, normalizeOrden } from '../lib/order';
+import type { LayoutEntry } from '../lib/layout';
 
 /** Bump together with a `migrate` step. Data is never dropped by a bump. */
 export const STORE_VERSION = 4;
@@ -34,6 +35,8 @@ interface StoreActions {
   setProductos: (productos: Producto[]) => void;
   /** New order for the products of one group (category + subgroup). */
   reorderProductos: (orderedIds: string[]) => void;
+  /** Set subgroup + orden for many products at once (multi-select moves, undo). */
+  applyProductLayout: (layout: LayoutEntry[]) => void;
 
   addCategoria: (categoria: Categoria) => void;
   updateCategoria: (id: string, updates: Partial<Categoria>) => void;
@@ -191,6 +194,18 @@ export const useStore = create<AppStore>()(
       setProductos: (productos) => set({ productos }),
 
       reorderProductos: (orderedIds) => set((state) => ({ productos: applyOrder(state.productos, orderedIds) })),
+
+      applyProductLayout: (layout) =>
+        set((state) => {
+          const byId = new Map(layout.map((e) => [e.id, e]));
+          return {
+            productos: state.productos.map((p) => {
+              const e = byId.get(p.id);
+              if (!e || (e.orden === p.orden && e.subgrupoId === p.subgrupoId)) return p;
+              return { ...p, subgrupoId: e.subgrupoId, orden: e.orden };
+            }),
+          };
+        }),
 
       addCategoria: (categoria) =>
         set((state) => ({
